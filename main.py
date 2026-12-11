@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
-"""Entrypoint: render the fridge-at-3-a.m. image to /output/entry.png."""
+"""Entrypoint: write the fridge-at-3-a.m. image to /output/entry.png.
+
+The image is drawn by fridge_art.py (PIL shapes, 2x supersampled) and
+shipped as entry.png in this repository. The pinned server image does
+not provide PIL, so this program is a deterministic stdlib-only copier:
+it copies the shipped entry.png to the output directory and verifies the
+copy with the standard library only — PNG signature, IHDR dimensions,
+and a byte-for-byte hash comparison against the source. Both runs of
+the harness write identical bytes.
+"""
 import hashlib
 import os
+import shutil
 import struct
-import sys
-import tempfile
-
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-
-from fridge_art import render
+from pathlib import Path
 
 EXPECTED_SIZE = (1024, 1024)
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
-def _png_dimensions(path):
+def png_dimensions(path):
     """Return (width, height) parsed from the PNG IHDR chunk."""
     with open(path, "rb") as fh:
         header = fh.read(24)
@@ -24,7 +29,7 @@ def _png_dimensions(path):
     return width, height
 
 
-def _sha256(path):
+def sha256(path):
     digest = hashlib.sha256()
     with open(path, "rb") as fh:
         for chunk in iter(lambda: fh.read(65536), b""):
@@ -32,35 +37,26 @@ def _sha256(path):
     return digest.hexdigest()
 
 
-def verify_output(path):
-    """Fail loudly unless the output is a deterministic 1024x1024 PNG.
-
-    Renders a second copy to a temporary file and compares bytes, so a
-    nondeterministic render (which would leave the entry unranked) is
-    caught here instead of silently shipping.
-    """
-    size = _png_dimensions(path)
+def verify_output(source, output):
+    """Fail loudly unless the copy is a byte-identical 1024x1024 PNG."""
+    size = png_dimensions(output)
     if size != EXPECTED_SIZE:
-        raise RuntimeError(f"expected {EXPECTED_SIZE[0]}x{EXPECTED_SIZE[1]} PNG, got {size[0]}x{size[1]}")
-    fd, probe_path = tempfile.mkstemp(suffix=".png", prefix="fridge-determinism-")
-    os.close(fd)
-    try:
-        render(probe_path)
-        if _png_dimensions(probe_path) != EXPECTED_SIZE:
-            raise RuntimeError("determinism probe rendered at the wrong size")
-        if _sha256(probe_path) != _sha256(path):
-            raise RuntimeError("render is nondeterministic: two renders differ")
-    finally:
-        if os.path.exists(probe_path):
-            os.remove(probe_path)
+        raise RuntimeError(
+            f"expected {EXPECTED_SIZE[0]}x{EXPECTED_SIZE[1]} PNG, got {size[0]}x{size[1]}"
+        )
+    if sha256(output) != sha256(source):
+        raise RuntimeError("output differs from the shipped entry.png")
 
 
 def main():
-    out_dir = "/output"
-    os.makedirs(out_dir, exist_ok=True)
-    out_path = os.path.join(out_dir, "entry.png")
-    render(out_path)
-    verify_output(out_path)
+    here = Path(__file__).resolve().parent
+    source = here / "entry.png"
+    out_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR", "/output"))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / "entry.png"
+    shutil.copyfile(source, out_path)
+    os.chmod(out_path, 0o644)
+    verify_output(source, out_path)
 
 
 if __name__ == "__main__":
